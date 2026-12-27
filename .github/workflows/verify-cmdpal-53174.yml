@@ -151,11 +151,13 @@ jobs:
           $xml.Package.Dependencies.ChildNodes | ForEach-Object {Write-Host $_.OuterXml}
           if($xml.Package.Identity.Name -ne 'Microsoft.CommandPalette.Dev'){throw 'Unexpected package'}
           Add-AppxPackage -Register $manifest
-          Get-AppxPackage Microsoft.CommandPalette.Dev | Select-Object PackageFamilyName,Status
+          $pkg=Get-AppxPackage Microsoft.CommandPalette.Dev
+          $pkg | Select-Object PackageFamilyName,Status
+          $pkg.PackageFamilyName | Set-Content cloud-pfn.txt -Encoding ascii
       - name: Load only the pinned desktop test from the CI branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7962afe1198e58f833d8ad9673466df3064e7c50
+          ref: a18c0099524c494b0ae0447245933677d4d48df1
           sparse-checkout: .github/cmdpal-53174
           path: comparison
           persist-credentials: false
@@ -180,7 +182,7 @@ jobs:
           '@ | Set-Content $script -Encoding UTF8
           $name="CmdPal-compare-$env:GITHUB_RUN_ID"
           $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-          $action=New-ScheduledTaskAction -Execute 'powershell.exe' -WorkingDirectory $pwd.Path -Argument "-WindowStyle Hidden -NoProfile -STA -File `"$script`""
+          $action=New-ScheduledTaskAction -Execute (Get-Command pwsh.exe).Source -WorkingDirectory $pwd.Path -Argument "-WindowStyle Hidden -NoProfile -STA -File `"$script`""
           Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
           try {
            Start-ScheduledTask -TaskName $name
