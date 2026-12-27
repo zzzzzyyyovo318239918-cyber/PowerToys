@@ -1,0 +1,61 @@
+name: Verify CmdPal PR 53174
+on:
+  push:
+    branches: [ci/cmdpal-53174]
+    paths: [.github/workflows/verify-cmdpal-53174.yml]
+permissions:
+  contents: read
+jobs:
+  cmdpal:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
+    env:
+      NUGET_PACKAGES: C:\nupkgs
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      PR_HEAD: d1d3f21717e4fb61a346b95bdd8061cedb68ff98
+    steps:
+      - name: Enable long paths on the disposable runner
+        shell: pwsh
+        run: |
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord
+          git config --global core.longpaths true
+      - name: Check out only the PR revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PR_HEAD }}
+          persist-credentials: false
+      - name: Check toolchain and revision
+        run: |
+          if ((git rev-parse HEAD) -ne $env:PR_HEAD) { throw 'Unexpected HEAD' }
+          git show -s --format="%H %s"
+          dotnet --version
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+          Get-PSDrive C,D
+      - name: Build CmdPal and dependencies (Debug x64)
+        run: |
+          & ./tools/build/build.ps1 -Path src/modules/cmdpal/Microsoft.CmdPal.UI -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true','/m:3')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = Get-ChildItem x64/Debug -Recurse -Filter Microsoft.CmdPal.UI.exe | Select-Object -First 1
+          if (!$app) { throw 'CmdPal executable missing' }
+          $app.FullName
+      - name: Build the two unit test projects
+        run: |
+          foreach ($project in 'Microsoft.CmdPal.UI.UnitTests','Microsoft.CmdPal.UI.ViewModels.UnitTests') {
+            & ./tools/build/build.ps1 -Path "src/modules/cmdpal/Tests/$project" -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true','/m:3')
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Run Dock and ShellViewModel tests
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dir = 'x64/Debug/WinUI3Apps/CmdPal/tests'
+          & "$vs\Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe" "$dir/Microsoft.CmdPal.UI.UnitTests.dll" "$dir/Microsoft.CmdPal.UI.ViewModels.UnitTests.dll" '/TestCaseFilter:FullyQualifiedName~Dock|FullyQualifiedName~ShellViewModelTests' /Platform:x64 '/Logger:trx;LogFileName=cmdpal.trx' "/ResultsDirectory:$env:RUNNER_TEMP/results"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          [xml]$trx = Get-Content "$env:RUNNER_TEMP/results/cmdpal.trx" -Raw
+          $counts = $trx.TestRun.ResultSummary.Counters
+          if ([int]$counts.passed -lt 1 -or [int]$counts.failed -ne 0) { throw 'No passing tests or failures present' }
+          "PR head $env:PR_HEAD. CmdPal Debug x64 built. Passed $($counts.passed), failed $($counts.failed). Desktop scenario not exercised." >> $env:GITHUB_STEP_SUMMARY
+      - name: Print build errors
+        if: failure()
+        run: |
+          Get-ChildItem artifacts/logs -Recurse -Filter '*.errors.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -TotalCount 20 }
+          Get-PSDrive C,D
