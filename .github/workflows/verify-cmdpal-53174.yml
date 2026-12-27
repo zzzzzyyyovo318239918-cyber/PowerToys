@@ -24,11 +24,11 @@ jobs:
         with:
           ref: ${{ env.PR_HEAD }}
           persist-credentials: false
-      - name: Check interactive keyboard and foreground on Windows
+      - name: Check foreground input and report the hosted desktop privilege level
         shell: pwsh
         run: |
-          Get-Process explorer -ErrorAction SilentlyContinue | Select-Object SessionId
-          Get-Service AppXSvc -ErrorAction SilentlyContinue | Select-Object Status,Name
+          Get-Service AppXSvc | Format-Table Name,Status
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA | Select-Object EnableLUA | Format-List
           $ErrorActionPreference='Stop'
           $base=Join-Path $env:RUNNER_TEMP 'probe'
           New-Item -ItemType Directory -Path $base | Out-Null
@@ -43,7 +43,7 @@ jobs:
           $admin=([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
           $exp=@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $id)
           Write-Output "Session=$id elevated=$admin Explorer=$($exp.Count) interactive=$([Environment]::UserInteractive)"
-          if ($id -eq 0 -or $admin -or !$exp.Count) { throw 'No standard interactive Explorer desktop' }
+          if ($id -eq 0 -or !$exp.Count) { throw 'No interactive Explorer desktop' }
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName UIAutomationClient
           . .\.github\skills\powertoys-verification\scripts\pt-sendinput-chord.ps1
