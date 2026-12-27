@@ -87,12 +87,12 @@ Invoke-Shortcut
 Start-Sleep 1
 if(Test-Display $main){throw 'Control did not return to hidden'}
 Write-Output 'CONTROL passed: shortcut opens and closes the palette; real typing reaches MainSearchBox'
-$home=Get-ByProperty $dock name 'Home'
-if($home){
- $bounds=$home.Current.BoundingRectangle
+$homeButton=Get-ByProperty $dock name 'Home'
+if($homeButton){
+ $bounds=$homeButton.Current.BoundingRectangle
  Write-Output "HOME button=$bounds"
 }
-if($home -and !$bounds.IsEmpty -and $bounds.Width -gt 0){
+if($homeButton -and !$bounds.IsEmpty -and $bounds.Width -gt 0){
  $x=[int]($bounds.X+$bounds.Width/2)
  $y=[int]($bounds.Y+$bounds.Height/2)
 }else{
