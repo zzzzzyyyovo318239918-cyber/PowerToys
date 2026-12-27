@@ -8,18 +8,26 @@ permissions:
 jobs:
   cmdpal:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: before
+            sha: bc4e1883ba70751c937d0da3dc10166436ded72b
+          - variant: after
+            sha: eadd3284745b3af46c3ae7655414d01ac9081c31
+    timeout-minutes: 40
     env:
       NUGET_PACKAGES: C:\nupkgs
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-      PR_HEAD: eadd3284745b3af46c3ae7655414d01ac9081c31
+      PR_HEAD: ${{ matrix.sha }}
     steps:
       - name: Enable long paths on the disposable runner
         shell: pwsh
         run: |
           Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord
           git config --global core.longpaths true
-      - name: Check out only the PR revision
+      - name: Check out the pinned comparison revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.PR_HEAD }}
@@ -97,3 +105,55 @@ jobs:
            if(!(Test-Path "$base/done.txt")){Get-ScheduledTaskInfo $name; throw 'Desktop task timed out'}
            if((Get-Content "$base/done.txt") -ne 'PASS'){throw 'Desktop task failed'}
           } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+      - name: Restore a build from this CI branch for the same revision
+        id: bundle
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: cloud-layout
+          key: cmdpal-desktop-1-${{ matrix.sha }}
+      - name: Build CmdPal Debug x64 and prepare the developer layout
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: |
+          if ((git rev-parse HEAD) -ne $env:PR_HEAD) { throw 'Unexpected HEAD' }
+          dotnet --version
+          & ./tools/build/build.ps1 -Path src/modules/cmdpal/Microsoft.CmdPal.UI -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true','/m:3','/p:GeneratePackageLocally=true','/p:AppxPackageSigningEnabled=false')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = 'x64/Debug/WinUI3Apps/CmdPal'
+          $package = Get-ChildItem $app -Recurse -Filter 'Microsoft.CmdPal.UI*.msix' | Select-Object -First 1
+          if($package) {
+            & "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.0.26100.0\x64\makeappx.exe" unpack /p $package.FullName /d cloud-layout /o | Select-Object -Last 3
+            if($LASTEXITCODE){exit $LASTEXITCODE}
+          } else {
+            $manifest=Get-ChildItem $app -Recurse -Filter AppxManifest.xml | Where-Object {Test-Path (Join-Path $_.DirectoryName 'Microsoft.CmdPal.UI.exe')} | Select-Object -First 1
+            if(!$manifest){throw 'Package and layout missing'}
+            Copy-Item $manifest.DirectoryName cloud-layout -Recurse
+          }
+          if(!(Test-Path cloud-layout/Microsoft.CmdPal.UI.exe)){throw 'Missing executable'}
+          Get-FileHash cloud-layout/Microsoft.CmdPal.UI.dll
+      - name: Cache the public build only for reruns
+        if: steps.bundle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: cloud-layout
+          key: cmdpal-desktop-1-${{ matrix.sha }}
+      - name: Register the development package on this disposable VM
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD) -ne $env:PR_HEAD){throw 'Wrong source'}
+          Write-Host "Testing $env:PR_HEAD"
+          Get-FileHash cloud-layout/Microsoft.CmdPal.UI.dll
+          $key='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          if (!(Test-Path $key)){New-Item $key | Out-Null}
+          Set-ItemProperty -Path $key -Name AllowDevelopmentWithoutDevLicense -Value 1 -Type DWord
+          $manifest=(Resolve-Path cloud-layout/AppxManifest.xml).Path
+          [xml]$xml=Get-Content $manifest -Raw
+          $xml.Package.Dependencies.ChildNodes | ForEach-Object {Write-Host $_.OuterXml}
+          if($xml.Package.Identity.Name -ne 'Microsoft.CommandPalette.Dev'){throw 'Unexpected package'}
+          Add-AppxPackage -Register $manifest
+          Get-AppxPackage Microsoft.CommandPalette.Dev | Select-Object PackageFamilyName,Status
+      - name: Show relevant build errors
+        if: failure()
+        run: |
+          Get-ChildItem artifacts/logs -Filter '*.errors.log' -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -TotalCount 10 }
+          Get-PSDrive C,D
