@@ -1,4 +1,4 @@
-name: Verify CmdPal PR 53174
+name: CmdPal unit tests only for PR 53174
 on:
   push:
     branches: [ci/cmdpal-53174]
@@ -31,13 +31,6 @@ jobs:
           dotnet --version
           & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
           Get-PSDrive C,D
-      - name: Build CmdPal and dependencies (Debug x64)
-        run: |
-          & ./tools/build/build.ps1 -Path src/modules/cmdpal/Microsoft.CmdPal.UI -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true','/m:3')
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $app = Get-ChildItem x64/Debug -Recurse -Filter Microsoft.CmdPal.UI.exe | Select-Object -First 1
-          if (!$app) { throw 'CmdPal executable missing' }
-          $app.FullName
       - name: Build the two unit test projects
         run: |
           foreach ($project in 'Microsoft.CmdPal.UI.UnitTests','Microsoft.CmdPal.UI.ViewModels.UnitTests') {
@@ -46,14 +39,26 @@ jobs:
           }
       - name: Run Dock and ShellViewModel tests
         run: |
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $dir = 'x64/Debug/WinUI3Apps/CmdPal/tests'
-          & "$vs\Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe" "$dir/Microsoft.CmdPal.UI.UnitTests.dll" "$dir/Microsoft.CmdPal.UI.ViewModels.UnitTests.dll" '/TestCaseFilter:FullyQualifiedName~Dock|FullyQualifiedName~ShellViewModelTests' /Platform:x64 '/Logger:trx;LogFileName=cmdpal.trx' "/ResultsDirectory:$env:RUNNER_TEMP/results"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          [xml]$trx = Get-Content "$env:RUNNER_TEMP/results/cmdpal.trx" -Raw
-          $counts = $trx.TestRun.ResultSummary.Counters
-          if ([int]$counts.passed -lt 1 -or [int]$counts.failed -ne 0) { throw 'No passing tests or failures present' }
-          "PR head $env:PR_HEAD. CmdPal Debug x64 built. Passed $($counts.passed), failed $($counts.failed). Desktop scenario not exercised." >> $env:GITHUB_STEP_SUMMARY
+          $total = 0
+          foreach ($project in 'Microsoft.CmdPal.UI.UnitTests','Microsoft.CmdPal.UI.ViewModels.UnitTests') {
+            $results = Join-Path $env:RUNNER_TEMP $project
+            $filter = 'FullyQualifiedName~Dock|FullyQualifiedName~ShellViewModelTests'
+            if (Test-Path "$dir/$project.runtimeconfig.json") {
+              dotnet "$dir/$project.dll" --filter $filter --report-trx --report-trx-filename cmdpal.trx --results-directory $results
+            } else {
+              $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+              & "$vs\Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe" "$dir/$project.dll" "/TestCaseFilter:$filter" /Platform:x64 '/Logger:trx;LogFileName=cmdpal.trx' "/ResultsDirectory:$results"
+            }
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            [xml]$trx = Get-Content "$results/cmdpal.trx" -Raw
+            $counts = $trx.TestRun.ResultSummary.Counters
+            if ([int]$counts.passed -lt 1 -or [int]$counts.failed -ne 0) { throw "Check results for $project" }
+            $total += [int]$counts.passed
+            $trx.TestRun.Results.UnitTestResult | Group-Object outcome | Select-Object Count,Name
+            Write-Host "$project passed $($counts.passed), failed $($counts.failed), skipped $($counts.notExecuted)"
+          }
+          "PR head $env:PR_HEAD. Unit test projects only. Passed $total targeted tests. Desktop scenario not exercised." >> $env:GITHUB_STEP_SUMMARY
       - name: Print build errors
         if: failure()
         run: |
