@@ -157,7 +157,7 @@ jobs:
       - name: Load only the pinned desktop test from the CI branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a18c0099524c494b0ae0447245933677d4d48df1
+          ref: 6f477adde03564380f38e08387e9b896c8779ea6
           sparse-checkout: .github/cmdpal-53174
           path: comparison
           persist-credentials: false
