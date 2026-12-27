@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
+Add-Type -AssemblyName PresentationFramework,WindowsBase,UIAutomationTypes,UIAutomationClient
 . .\.github\skills\powertoys-verification\scripts\pt-desktop.ps1
 . .\.github\skills\powertoys-verification\scripts\pt-sendinput-chord.ps1
 Add-Type @"
@@ -10,7 +10,7 @@ public static class Mouse53174 {
   public static void Click() {mouse_event(2,0,0,0,UIntPtr.Zero);System.Threading.Thread.Sleep(75);mouse_event(4,0,0,0,UIntPtr.Zero);}
 }
 "@
-$pkg=Get-AppxPackage Microsoft.CommandPalette.Dev
+$pkg=[PSCustomObject]@{PackageFamilyName=(Get-Content cloud-pfn.txt -First 1);PackageFullName='Microsoft.CommandPalette.Dev'}
 if(!$pkg){throw 'Developer package missing'}
 $folder=Join-Path $env:LOCALAPPDATA "Packages\$($pkg.PackageFamilyName)\LocalState"
 New-Item -ItemType Directory -Force $folder | Out-Null
