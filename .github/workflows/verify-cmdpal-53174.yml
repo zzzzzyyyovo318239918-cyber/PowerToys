@@ -152,6 +152,43 @@ jobs:
           if($xml.Package.Identity.Name -ne 'Microsoft.CommandPalette.Dev'){throw 'Unexpected package'}
           Add-AppxPackage -Register $manifest
           Get-AppxPackage Microsoft.CommandPalette.Dev | Select-Object PackageFamilyName,Status
+      - name: Load only the pinned desktop test from the CI branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7962afe1198e58f833d8ad9673466df3064e7c50
+          sparse-checkout: .github/cmdpal-53174
+          path: comparison
+          persist-credentials: false
+      - name: Exercise Dock Home then Win+Alt+Space three times
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base=Join-Path $env:RUNNER_TEMP 'compare'
+          New-Item -ItemType Directory -Path $base | Out-Null
+          $script=Join-Path $base 'ui.ps1'
+          @'
+          $ErrorActionPreference='Stop'
+          try {
+            & {
+          & .\comparison\.github\cmdpal-53174\Compare-Desktop.ps1
+            } *> "$PSScriptRoot/log.txt"
+            'PASS' | Set-Content "$PSScriptRoot/done.txt"
+          } catch {
+            "$_ $($_.ScriptStackTrace)" | Add-Content "$PSScriptRoot/log.txt"
+            'FAIL' | Set-Content "$PSScriptRoot/done.txt"
+          }
+          '@ | Set-Content $script -Encoding UTF8
+          $name="CmdPal-compare-$env:GITHUB_RUN_ID"
+          $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+          $action=New-ScheduledTaskAction -Execute 'powershell.exe' -WorkingDirectory $pwd.Path -Argument "-WindowStyle Hidden -NoProfile -STA -File `"$script`""
+          Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+          try {
+           Start-ScheduledTask -TaskName $name
+           for($i=0;$i -lt 210 -and !(Test-Path "$base/done.txt");$i++){Start-Sleep 1}
+           if(Test-Path "$base/log.txt"){Get-Content "$base/log.txt" | Select-Object -Last 85}
+           if(!(Test-Path "$base/done.txt")){Get-ScheduledTaskInfo $name; throw 'Desktop task timed out'}
+           if((Get-Content "$base/done.txt") -ne 'PASS'){throw 'Desktop task failed'}
+          } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
       - name: Show relevant build errors
         if: failure()
         run: |
