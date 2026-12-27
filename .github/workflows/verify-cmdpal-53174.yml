@@ -1,4 +1,4 @@
-name: Verify CmdPal PR 53174
+name: CmdPal desktop check for PR 53174
 on:
   push:
     branches: [ci/cmdpal-53174]
@@ -24,50 +24,76 @@ jobs:
         with:
           ref: ${{ env.PR_HEAD }}
           persist-credentials: false
-      - name: Check toolchain and revision
+      - name: Check interactive keyboard and foreground on Windows
+        shell: pwsh
         run: |
-          if ((git rev-parse HEAD) -ne $env:PR_HEAD) { throw 'Unexpected HEAD' }
-          git show -s --format="%H %s"
-          dotnet --version
-          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
-          Get-PSDrive C,D
-      - name: Build CmdPal and dependencies (Debug x64)
-        run: |
-          & ./tools/build/build.ps1 -Path src/modules/cmdpal/Microsoft.CmdPal.UI -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true','/m:3')
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $app = Get-ChildItem x64/Debug -Recurse -Filter Microsoft.CmdPal.UI.exe | Select-Object -First 1
-          if (!$app) { throw 'CmdPal executable missing' }
-          $app.FullName
-      - name: Build the two unit test projects
-        run: |
-          foreach ($project in 'Microsoft.CmdPal.UI.UnitTests','Microsoft.CmdPal.UI.ViewModels.UnitTests') {
-            & ./tools/build/build.ps1 -Path "src/modules/cmdpal/Tests/$project" -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true','/m:3')
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Process explorer -ErrorAction SilentlyContinue | Select-Object SessionId
+          Get-Service AppXSvc -ErrorAction SilentlyContinue | Select-Object Status,Name
+          $ErrorActionPreference='Stop'
+          $base=Join-Path $env:RUNNER_TEMP 'probe'
+          New-Item -ItemType Directory -Path $base | Out-Null
+          $script=Join-Path $base 'ui.ps1'
+          @'
+          $ErrorActionPreference='Stop'
+          try {
+            & {
+          $ErrorActionPreference='Stop'
+          $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+          $id=(Get-Process -Id $PID).SessionId
+          $admin=([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $exp=@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $id)
+          Write-Output "Session=$id elevated=$admin Explorer=$($exp.Count) interactive=$([Environment]::UserInteractive)"
+          if ($id -eq 0 -or $admin -or !$exp.Count) { throw 'No standard interactive Explorer desktop' }
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName UIAutomationClient
+          . .\.github\skills\powertoys-verification\scripts\pt-sendinput-chord.ps1
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class FocusCheck {
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint key);
+            [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h,int id);
+            [DllImport("user32.dll")] public static extern bool PeekMessage(IntPtr m, IntPtr h,uint min,uint max,uint flags);
           }
-      - name: Run Dock and ShellViewModel tests
-        run: |
-          $dir = 'x64/Debug/WinUI3Apps/CmdPal/tests'
-          $total = 0
-          foreach ($project in 'Microsoft.CmdPal.UI.UnitTests','Microsoft.CmdPal.UI.ViewModels.UnitTests') {
-            $results = Join-Path $env:RUNNER_TEMP $project
-            $filter = 'FullyQualifiedName~Dock|FullyQualifiedName~ShellViewModelTests'
-            if (Test-Path "$dir/$project.runtimeconfig.json") {
-              dotnet "$dir/$project.dll" --filter $filter --report-trx --report-trx-filename cmdpal.trx --results-directory $results
-            } else {
-              $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-              & "$vs\Common7\IDE\CommonExtensions\Microsoft\TestWindow\vstest.console.exe" "$dir/$project.dll" "/TestCaseFilter:$filter" /Platform:x64 '/Logger:trx;LogFileName=cmdpal.trx' "/ResultsDirectory:$results"
-            }
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            [xml]$trx = Get-Content "$results/cmdpal.trx" -Raw
-            $counts = $trx.TestRun.ResultSummary.Counters
-            if ([int]$counts.passed -lt 1 -or [int]$counts.failed -ne 0) { throw "Check results for $project" }
-            $total += [int]$counts.passed
-            $trx.TestRun.Results.UnitTestResult | Group-Object outcome | Select-Object Count,Name
-            Write-Host "$project passed $($counts.passed), failed $($counts.failed), skipped $($counts.notExecuted)"
+          "@
+          $form=New-Object Windows.Forms.Form
+          $form.Text='CmdPal interactive test'
+          $box=New-Object Windows.Forms.TextBox
+          $form.Controls.Add($box)
+          $form.Show()
+          $form.Activate()
+          $box.Focus() | Out-Null
+          function Wait-Probe { 1..20 | ForEach-Object { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 25 } }
+          Wait-Probe
+          if ([FocusCheck]::GetForegroundWindow() -ne $form.Handle) {throw 'No foreground window'}
+          Send-PtChord -Key 0x41 | Out-Null
+          Wait-Probe
+          if($box.Text -ne 'a'){throw 'Keyboard did not reach our input field'}
+          if(![FocusCheck]::RegisterHotKey([IntPtr]::Zero,1,9,32)){throw 'Cannot register Win+Alt+Space'}
+          try {
+            Send-PtChord -Mods 0x5B,0xA4 -Key 0x20 | Out-Null
+            Start-Sleep -Milliseconds 400
+            $ptr=[Runtime.InteropServices.Marshal]::AllocHGlobal(128)
+            try { if(![FocusCheck]::PeekMessage($ptr,[IntPtr]::Zero,0x312,0x312,1)){ throw 'No WM_HOTKEY' } }
+            finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($ptr) }
+          } finally { [FocusCheck]::UnregisterHotKey([IntPtr]::Zero,1) | Out-Null; $form.Dispose() }
+          Write-Output "PASS keyboard input and Win+Alt+Space, display $([Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+            } *> "$PSScriptRoot/log.txt"
+            'PASS' | Set-Content "$PSScriptRoot/done.txt"
+          } catch {
+            "$_ $($_.ScriptStackTrace)" | Add-Content "$PSScriptRoot/log.txt"
+            'FAIL' | Set-Content "$PSScriptRoot/done.txt"
           }
-          "PR head $env:PR_HEAD. CmdPal Debug x64 built. Passed $total targeted tests. Desktop scenario not exercised." >> $env:GITHUB_STEP_SUMMARY
-      - name: Print build errors
-        if: failure()
-        run: |
-          Get-ChildItem artifacts/logs -Recurse -Filter '*.errors.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName -TotalCount 20 }
-          Get-PSDrive C,D
+          '@ | Set-Content $script -Encoding UTF8
+          $name="CmdPal-probe-$env:GITHUB_RUN_ID"
+          $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+          $action=New-ScheduledTaskAction -Execute 'powershell.exe' -WorkingDirectory $pwd.Path -Argument "-WindowStyle Hidden -NoProfile -STA -File `"$script`""
+          Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+          try {
+           Start-ScheduledTask -TaskName $name
+           for($i=0;$i -lt 90 -and !(Test-Path "$base/done.txt");$i++){Start-Sleep 1}
+           if(Test-Path "$base/log.txt"){Get-Content "$base/log.txt" | Select-Object -Last 85}
+           if(!(Test-Path "$base/done.txt")){Get-ScheduledTaskInfo $name; throw 'Desktop task timed out'}
+           if((Get-Content "$base/done.txt") -ne 'PASS'){throw 'Desktop task failed'}
+          } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
