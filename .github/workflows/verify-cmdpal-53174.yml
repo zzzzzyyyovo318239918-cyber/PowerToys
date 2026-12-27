@@ -1,4 +1,4 @@
-name: CmdPal unit tests only for PR 53174
+name: Verify CmdPal PR 53174
 on:
   push:
     branches: [ci/cmdpal-53174]
@@ -12,7 +12,7 @@ jobs:
     env:
       NUGET_PACKAGES: C:\nupkgs
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-      PR_HEAD: d1d3f21717e4fb61a346b95bdd8061cedb68ff98
+      PR_HEAD: eadd3284745b3af46c3ae7655414d01ac9081c31
     steps:
       - name: Enable long paths on the disposable runner
         shell: pwsh
@@ -31,6 +31,13 @@ jobs:
           dotnet --version
           & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
           Get-PSDrive C,D
+      - name: Build CmdPal and dependencies (Debug x64)
+        run: |
+          & ./tools/build/build.ps1 -Path src/modules/cmdpal/Microsoft.CmdPal.UI -Platform x64 -Configuration Debug -ExtraArgs @('/restore','/p:RestorePackagesConfig=true','/m:3')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $app = Get-ChildItem x64/Debug -Recurse -Filter Microsoft.CmdPal.UI.exe | Select-Object -First 1
+          if (!$app) { throw 'CmdPal executable missing' }
+          $app.FullName
       - name: Build the two unit test projects
         run: |
           foreach ($project in 'Microsoft.CmdPal.UI.UnitTests','Microsoft.CmdPal.UI.ViewModels.UnitTests') {
@@ -58,7 +65,7 @@ jobs:
             $trx.TestRun.Results.UnitTestResult | Group-Object outcome | Select-Object Count,Name
             Write-Host "$project passed $($counts.passed), failed $($counts.failed), skipped $($counts.notExecuted)"
           }
-          "PR head $env:PR_HEAD. Unit test projects only. Passed $total targeted tests. Desktop scenario not exercised." >> $env:GITHUB_STEP_SUMMARY
+          "PR head $env:PR_HEAD. CmdPal Debug x64 built. Passed $total targeted tests. Desktop scenario not exercised." >> $env:GITHUB_STEP_SUMMARY
       - name: Print build errors
         if: failure()
         run: |
